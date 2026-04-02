@@ -1,7 +1,7 @@
-"""文件编辑工具 - 字符串替换方式，借鉴 Claude Code 的 StrReplace"""
+"""文件编辑工具 - 字符串替换方式，带工作区沙箱边界检查"""
 
 from pathlib import Path
-from tools.base import Tool
+from tools.base import Tool, check_workspace_boundary
 
 
 class FileEditTool(Tool):
@@ -10,6 +10,7 @@ class FileEditTool(Tool):
         "通过精确字符串替换来编辑文件。需要提供要替换的原始文本和新文本。"
         "原始文本必须在文件中唯一匹配。保留原始缩进格式。"
         "如果需要替换所有匹配项，设置 replace_all 为 true。"
+        "编辑操作限制在工作区目录内。"
     )
     parameters = {
         "type": "object",
@@ -41,6 +42,10 @@ class FileEditTool(Tool):
         old_string = params["old_string"]
         new_string = params["new_string"]
         replace_all = params.get("replace_all", False)
+
+        boundary_error = check_workspace_boundary(file_path, write=True)
+        if boundary_error:
+            return f"错误: {boundary_error}"
 
         if not file_path.exists():
             return f"错误: 文件不存在 - {file_path}"

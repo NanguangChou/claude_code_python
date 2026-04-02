@@ -1,7 +1,7 @@
-"""文件写入工具"""
+"""文件写入工具 - 带工作区沙箱边界检查"""
 
 from pathlib import Path
-from tools.base import Tool
+from tools.base import Tool, check_workspace_boundary
 
 
 class FileWriteTool(Tool):
@@ -9,6 +9,7 @@ class FileWriteTool(Tool):
     description = (
         "写入或创建文件。会覆盖已有文件的全部内容。"
         "如果目标目录不存在会自动创建。优先编辑已有文件而非创建新文件。"
+        "写入操作限制在工作区目录内。"
     )
     parameters = {
         "type": "object",
@@ -30,6 +31,10 @@ class FileWriteTool(Tool):
     async def execute(self, **params) -> str:
         file_path = Path(params["path"]).expanduser().resolve()
         contents = params["contents"]
+
+        boundary_error = check_workspace_boundary(file_path, write=True)
+        if boundary_error:
+            return f"错误: {boundary_error}"
 
         try:
             file_path.parent.mkdir(parents=True, exist_ok=True)

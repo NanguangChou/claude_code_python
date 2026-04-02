@@ -53,6 +53,8 @@ class GrepTool(Tool):
             return await self._rg_search(pattern, search_path, glob_filter, case_insensitive, max_results)
         except FileNotFoundError:
             return await self._python_search(pattern, search_path, glob_filter, case_insensitive, max_results)
+        except Exception:
+            return await self._python_search(pattern, search_path, glob_filter, case_insensitive, max_results)
 
     async def _rg_search(self, pattern, path, glob_filter, case_insensitive, max_results) -> str:
         cmd = ["rg", "--line-number", "--no-heading", f"--max-count={max_results}"]
@@ -68,6 +70,12 @@ class GrepTool(Tool):
             stderr=asyncio.subprocess.PIPE,
         )
         stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=30)
+
+        # rg 返回码: 0=有匹配, 1=无匹配, 2=错误
+        if proc.returncode == 2:
+            err_msg = stderr.decode("utf-8", errors="replace").strip()
+            return f"错误: 搜索失败 - {err_msg}" if err_msg else "错误: 搜索失败（rg 返回错误）"
+
         output = stdout.decode("utf-8", errors="replace").strip()
 
         if not output:
@@ -89,6 +97,9 @@ class GrepTool(Tool):
             return f"错误: 无效的正则表达式 - {e}"
 
         search_path = P(path).resolve()
+        if not search_path.exists():
+            return f"错误: 路径不存在 - {search_path}"
+
         results = []
 
         if search_path.is_file():

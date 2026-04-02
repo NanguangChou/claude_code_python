@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agent-code"
+version = "0.2.0"
+description = "轻量级 AI 编程助手 - 借鉴 Claude Code 设计哲学的 Python 实现"
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.10"
+dependencies = [
+    "openai>=1.30.0",
+    "rich>=13.7.0",
+    "python-dotenv>=1.0.0",
+    "prompt_toolkit>=3.0.43",
+]
+
+[project.scripts]
+claude_py = "main:cli_entry"
+
+[tool.setuptools]
+py-modules = ["main"]
+packages = ["agent", "tools", "memory"]

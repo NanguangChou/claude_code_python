@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from abc import ABC, abstractmethod
+from pathlib import Path
 from typing import Any
 
 
@@ -12,11 +13,8 @@ class Tool(ABC):
 
     name: str = ""
     description: str = ""
-    # JSON Schema 格式的参数定义
     parameters: dict[str, Any] = {}
-    # 只读工具无需用户确认
     is_read_only: bool = False
-    # 可并行执行的工具
     is_concurrent_safe: bool = True
 
     @abstractmethod
@@ -34,6 +32,23 @@ class Tool(ABC):
                 "parameters": self.parameters,
             },
         }
+
+
+def check_workspace_boundary(file_path: str | Path, write: bool = False) -> str | None:
+    """检查路径是否在工作区边界内。写操作必须在 workspace_root 内，读操作放行。
+    返回错误信息或 None（通过）。"""
+    if not write:
+        return None
+
+    from agent.config import config
+
+    resolved = Path(file_path).expanduser().resolve()
+    workspace = Path(config.workspace_root).resolve()
+    try:
+        resolved.relative_to(workspace)
+        return None
+    except ValueError:
+        return f"安全限制: 不允许在工作区外写入文件\n  路径: {resolved}\n  工作区: {workspace}"
 
 
 class ToolRegistry:
@@ -68,6 +83,10 @@ def register_all_tools():
     from tools.grep import GrepTool
     from tools.glob_tool import GlobTool
     from tools.todo import TodoWriteTool
+    from tools.memory_write import MemoryWriteTool
 
-    for tool_cls in [BashTool, FileReadTool, FileWriteTool, FileEditTool, GrepTool, GlobTool, TodoWriteTool]:
+    for tool_cls in [
+        BashTool, FileReadTool, FileWriteTool, FileEditTool,
+        GrepTool, GlobTool, TodoWriteTool, MemoryWriteTool,
+    ]:
         registry.register(tool_cls())

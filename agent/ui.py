@@ -2,15 +2,11 @@
 
 from __future__ import annotations
 
-import sys
 from rich.console import Console
-from rich.live import Live
 from rich.markdown import Markdown
 from rich.panel import Panel
 from rich.text import Text
-from rich.spinner import Spinner
 from rich.table import Table
-from rich.syntax import Syntax
 from rich.prompt import Confirm
 
 console = Console()
@@ -29,7 +25,7 @@ def print_banner():
     banner.append("╔══════════════════════════════════════╗\n", style="bold cyan")
     banner.append("║       ", style="bold cyan")
     banner.append("⚡ Agent Code ", style="bold white")
-    banner.append("v0.1.0", style="dim white")
+    banner.append("v0.2.0", style="dim white")
     banner.append("         ║\n", style="bold cyan")
     banner.append("║    ", style="bold cyan")
     banner.append("轻量级 AI 编程助手", style="white")
@@ -39,21 +35,24 @@ def print_banner():
     console.print()
 
 
-def print_config_info(model: str, base_url: str):
+def print_config_info(model: str, base_url: str, auto_approve: bool = False):
     """打印配置信息"""
     table = Table(show_header=False, box=None, padding=(0, 1))
     table.add_column(style="dim")
     table.add_column()
     table.add_row("模型:", model)
     table.add_row("API:", base_url)
-    table.add_row("输入 /help 查看命令, Ctrl+C 退出", "")
+    if auto_approve:
+        table.add_row("模式:", "[bold yellow]BYPASS (自动批准所有操作)[/]")
+    else:
+        table.add_row("模式:", "标准 (写操作需确认)")
+    table.add_row("输入 /help 查看命令, /quit 退出", "")
     console.print(Panel(table, border_style="dim", title="配置", title_align="left"))
     console.print()
 
 
 def print_tool_call(tool_name: str, params: dict):
     """打印工具调用信息"""
-    # 简化参数显示
     brief_params = {}
     for k, v in params.items():
         if isinstance(v, str) and len(v) > 80:
@@ -69,7 +68,6 @@ def print_tool_result(tool_name: str, result: str, success: bool = True):
     """打印工具执行结果"""
     color = SUCCESS if success else ERROR
     icon = "✓" if success else "✗"
-    # 截断过长的结果
     if len(result) > 2000:
         display = result[:1000] + f"\n  ... ({len(result)} 字符，已截断) ...\n" + result[-500:]
     else:
@@ -125,17 +123,6 @@ def confirm_tool_execution(tool_name: str, params: dict) -> bool:
         return False
 
 
-def create_spinner(text: str = "思考中...") -> Live:
-    """创建一个 spinner 用于等待状态"""
-    spinner = Spinner("dots", text=text, style=ACCENT)
-    return Live(spinner, console=console, refresh_per_second=10, transient=True)
-
-
-def print_stream_token(token: str):
-    """流式输出单个 token（不换行）"""
-    console.print(token, end="", highlight=False)
-
-
 def print_help():
     """打印帮助信息"""
     help_text = """
@@ -143,14 +130,24 @@ def print_help():
   [bold]/help[/]      显示此帮助信息
   [bold]/clear[/]     清除对话历史
   [bold]/tokens[/]    显示当前 token 使用量
+  [bold]/cost[/]      显示本次会话费用估算
+  [bold]/model[/]     显示当前模型和配置信息
   [bold]/compact[/]   手动触发上下文压缩
   [bold]/todos[/]     显示当前任务列表
   [bold]/memory[/]    显示项目记忆内容
-  [bold]Ctrl+C[/]     取消当前操作或退出
+  [bold]/init[/]      初始化项目记忆 (MEMORY.md)
+  [bold]/quit[/]      退出程序
+  [bold]Ctrl+C[/]     取消当前操作
+
+[bold cyan]启动参数:[/]
+  [bold]claude_py[/]          标准模式（写操作需确认）
+  [bold]claude_py -y[/]       bypass 模式（自动批准所有操作）
+  [bold]claude_py --yes[/]    同上
 
 [bold cyan]使用提示:[/]
   - 直接输入问题或指令即可
-  - 支持多行输入（按 Alt+Enter 或 Meta+Enter 换行）
+  - 支持多行输入（按 Esc+Enter 换行）
   - Agent 会自动使用工具完成任务
+  - 也可设置环境变量 AGENT_AUTO_APPROVE=1 启用 bypass
 """
     console.print(Panel(help_text.strip(), title="帮助", border_style="cyan"))

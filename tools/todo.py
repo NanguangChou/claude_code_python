@@ -1,6 +1,5 @@
 """任务管理工具 - 借鉴 Claude Code 的 TodoWrite"""
 
-import json
 from tools.base import Tool
 
 # 全局任务列表（会话级别）
@@ -45,24 +44,45 @@ class TodoWriteTool(Tool):
     is_concurrent_safe = True
 
     async def execute(self, **params) -> str:
-        todos = params["todos"]
+        todos = params.get("todos", [])
+        if not isinstance(todos, list):
+            return "错误: todos 参数必须是数组"
+
         updated = 0
         created = 0
+        skipped = 0
 
         for item in todos:
-            tid = item["id"]
+            if not isinstance(item, dict):
+                skipped += 1
+                continue
+            tid = item.get("id")
+            if not tid:
+                skipped += 1
+                continue
+
+            # 确保必要字段存在
+            safe_item = {
+                "id": tid,
+                "content": item.get("content", "(无描述)"),
+                "status": item.get("status", "pending"),
+            }
+
             if tid in _todos:
-                _todos[tid].update(item)
+                _todos[tid].update(safe_item)
                 updated += 1
             else:
-                _todos[tid] = item
+                _todos[tid] = safe_item
                 created += 1
 
         status_icons = {"pending": "○", "in_progress": "◉", "completed": "✓", "cancelled": "✗"}
         lines = []
         for t in _todos.values():
-            icon = status_icons.get(t["status"], "?")
-            lines.append(f"  {icon} [{t['status']}] {t['content']}")
+            icon = status_icons.get(t.get("status", ""), "?")
+            lines.append(f"  {icon} [{t.get('status', '?')}] {t.get('content', '')}")
 
-        summary = f"任务更新: 新建 {created}, 更新 {updated}, 总计 {len(_todos)}"
+        summary = f"任务更新: 新建 {created}, 更新 {updated}"
+        if skipped:
+            summary += f", 跳过 {skipped}"
+        summary += f", 总计 {len(_todos)}"
         return summary + "\n" + "\n".join(lines)

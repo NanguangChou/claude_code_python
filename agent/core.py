@@ -1,9 +1,11 @@
-"""Agent 核心循环 - 借鉴 Claude Code 的 TAOR (Think → Act → Observe → Repeat) 模式"""
+"""Agent 核心循环 - 借鉴 Claude Code 的 TAOR (Think -> Act -> Observe -> Repeat) 模式"""
 
 from __future__ import annotations
 
+import asyncio
 import json
-from typing import Any, AsyncGenerator
+import re
+from typing import Any
 from openai import AsyncOpenAI
 
 from agent.config import config
@@ -30,7 +32,6 @@ from agent.ui import (
 from tools.base import registry
 from memory.project import load_memory
 
-import re
 
 def _strip_think_tags(text: str) -> str:
     """移除深度思考模型的 <think>...</think> 标签及其内容"""
@@ -77,7 +78,6 @@ class AgentSession:
         collected_tool_calls: dict[int, dict] = {}
         in_think = False
         think_buffer = ""
-        # 本次 API 调用的 token 用量（覆盖式记录，取最后一个 chunk 的值）
         call_input_tokens = 0
         call_output_tokens = 0
 
@@ -88,17 +88,17 @@ class AgentSession:
             if delta is None:
                 continue
 
-            # 收集文本，过滤 <think> 标签
             if delta.content:
                 collected_text += delta.content
-                token = delta.content
-                think_buffer += token
+                think_buffer += delta.content
+
+                # 流式输出，过滤 <think> 标签
                 while think_buffer:
                     if in_think:
                         end_pos = think_buffer.find("</think>")
                         if end_pos != -1:
                             in_think = False
-                            think_buffer = think_buffer[end_pos + 8:]
+                            think_buffer = think_buffer[end_pos + len("</think>"):]
                         else:
                             think_buffer = ""
                             break
@@ -109,8 +109,12 @@ class AgentSession:
                             if before:
                                 console.print(before, end="", highlight=False)
                             in_think = True
-                            think_buffer = think_buffer[start_pos + 7:]
-                        elif "<" in think_buffer and not think_buffer.endswith(">"):
+                            think_buffer = think_buffer[start_pos + len("<think>"):]
+                        elif think_buffer.endswith("<") or (
+                            "<" in think_buffer
+                            and think_buffer.endswith(tuple("<think>"[:i] for i in range(1, 7)))
+                        ):
+                            # 可能是不完整的 <think 前缀，暂存
                             tail_pos = think_buffer.rfind("<")
                             before = think_buffer[:tail_pos]
                             if before:
@@ -121,7 +125,6 @@ class AgentSession:
                             console.print(think_buffer, end="", highlight=False)
                             think_buffer = ""
 
-            # 收集工具调用
             if delta.tool_calls:
                 for tc in delta.tool_calls:
                     idx = tc.index
@@ -139,16 +142,13 @@ class AgentSession:
                         if tc.function.arguments:
                             collected_tool_calls[idx]["function"]["arguments"] += tc.function.arguments
 
-            # 流式 usage 是累计值，用覆盖而非累加，取最终值
             if hasattr(chunk, "usage") and chunk.usage:
                 call_input_tokens = getattr(chunk.usage, "prompt_tokens", 0) or 0
                 call_output_tokens = getattr(chunk.usage, "completion_tokens", 0) or 0
 
-        # 流结束后，将本次调用的 token 累加到会话总量
         self.total_input_tokens += call_input_tokens
         self.total_output_tokens += call_output_tokens
 
-        # 输出残留的缓冲区内容
         if think_buffer and not in_think:
             console.print(think_buffer, end="", highlight=False)
 
@@ -175,7 +175,6 @@ class AgentSession:
 
         print_tool_call(func_name, func_args)
 
-        # 权限检查
         if not tool.is_read_only and not config.auto_approve:
             if not confirm_tool_execution(func_name, func_args):
                 return "用户拒绝执行此操作"
@@ -189,6 +188,36 @@ class AgentSession:
             error_msg = f"错误: 工具执行失败 - {e}"
             print_tool_result(func_name, error_msg, success=False)
             return error_msg
+
+    async def _execute_tools_batch(self, tool_calls: list[dict]) -> list[tuple[dict, str]]:
+        """批量执行工具调用：concurrent_safe 的并行，其余串行"""
+        concurrent = []
+        serial = []
+
+        for tc in tool_calls:
+            func_name = tc["function"]["name"]
+            tool = registry.get(func_name)
+            if tool and tool.is_concurrent_safe:
+                concurrent.append(tc)
+            else:
+                serial.append(tc)
+
+        results: list[tuple[dict, str]] = []
+
+        # 并行执行可并发工具
+        if concurrent:
+            async def _run(tc):
+                return tc, await self._execute_tool(tc)
+
+            batch_results = await asyncio.gather(*[_run(tc) for tc in concurrent])
+            results.extend(batch_results)
+
+        # 串行执行不可并发工具
+        for tc in serial:
+            result = await self._execute_tool(tc)
+            results.append((tc, result))
+
+        return results
 
     async def _maybe_compact(self):
         """检查并执行上下文压缩"""
@@ -218,37 +247,32 @@ class AgentSession:
         self.messages.append({"role": "user", "content": user_input})
 
         while True:
-            # 压缩检查
             await self._maybe_compact()
 
-            # 流式调用 API
             text, tool_calls = await self._call_api_streaming()
 
-            # 构造 assistant 消息（清理 think 标签）
             clean_text = _strip_think_tags(text) if text else text
             assistant_msg: dict[str, Any] = {"role": "assistant"}
             if clean_text:
                 assistant_msg["content"] = clean_text
             if tool_calls:
                 assistant_msg["tool_calls"] = tool_calls
-                if not text:
+                if not clean_text:
                     assistant_msg["content"] = None
             self.messages.append(assistant_msg)
 
-            # 无工具调用 → 本轮结束
             if not tool_calls:
                 break
 
-            # 执行所有工具调用并回传结果
-            for tc in tool_calls:
-                result = await self._execute_tool(tc)
+            # 批量执行工具调用（并行 + 串行）
+            batch_results = await self._execute_tools_batch(tool_calls)
+            for tc, result in batch_results:
                 self.messages.append({
                     "role": "tool",
                     "tool_call_id": tc["id"],
                     "content": result,
                 })
 
-        # 显示 token 使用量
         ctx_tokens = estimate_tokens(self.messages)
         print_token_usage(
             self.total_input_tokens,
